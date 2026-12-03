@@ -397,7 +397,8 @@ async def get_isolated_async_session() -> AsyncGenerator[AsyncSession, None]:
     """
     conn = settings.get_pg_connection(settings.DEFAULT_DB)
     if settings.ENABLE_CLOUD_SQL_CONNECTOR and conn.cloud_sql_proxy_socket:
-        # The Cloud SQL connector is itself loop-bound; keep the shared engine there.
+        # Not isolated: the Cloud SQL connector and its lock are module-level and loop-bound,
+        # so this path can still hit the cross-loop error.  Off by default (GCP deployments only).
         async with get_async_session_for(settings.DEFAULT_DB) as shared:
             yield shared
         return
@@ -410,8 +411,10 @@ async def get_isolated_async_session() -> AsyncGenerator[AsyncSession, None]:
     try:
         yield session
     finally:
-        await _close_session_safely(session)
-        await eng.dispose()
+        try:
+            await _close_session_safely(session)
+        finally:
+            await eng.dispose()
 
 
 async def periodically_export_db_metrics() -> None:

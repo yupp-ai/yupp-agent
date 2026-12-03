@@ -45,6 +45,17 @@ def test_each_loop_gets_its_own_nullpool_engine_and_disposes_it(monkeypatch: pyt
     assert len(engines) == 2
     for eng in engines:
         eng.dispose.assert_awaited_once()
+    assert session.close.await_count == 2
+
+    async def fail() -> None:
+        async with db.get_isolated_async_session():
+            raise ValueError("boom")
+
+    with pytest.raises(ValueError):
+        asyncio.run(fail())
+    assert len(engines) == 3
+    engines[-1].dispose.assert_awaited_once()
+    assert session.close.await_count == 3
 
 
 def test_resolver_does_not_use_the_shared_pool() -> None:
