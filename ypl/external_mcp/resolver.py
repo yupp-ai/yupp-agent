@@ -25,7 +25,7 @@ import sqlalchemy as sa
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ypl.backend.db import get_async_session
+from ypl.backend.db import get_isolated_async_session
 from ypl.db.external_mcp import (
     McpAuthType,
     McpServer,
@@ -208,7 +208,9 @@ async def build_external_mcp_entries(
     servers_out: dict[str, Any] = {}
     unavailable: list[dict[str, str]] = []
 
-    async with get_async_session() as session:
+    # Called via ``asyncio.run`` in a runner worker thread: pooled connections belong to
+    # another loop, so use a connection opened on this one.
+    async with get_isolated_async_session() as session:
         servers = await _allowed_servers_for(
             session, user_id=user_id, agent_id=agent_id, requested_slugs=requested_slugs
         )
