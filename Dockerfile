@@ -12,9 +12,17 @@ RUN pip install --no-cache-dir poetry==1.8.5 && \
 
 # Dependency layer — cached until pyproject.toml / poetry.lock change.
 COPY pyproject.toml poetry.lock README.md alembic.ini /app/
+# Node.js major version for the agent CLIs and for the code agents run in their
+# workspaces. Debian's own nodejs package lags (20 on trixie), too old for repos
+# that use newer built-ins such as node:sqlite, so install from NodeSource.
+ARG NODE_MAJOR=24
 RUN set -e && \
     apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates cmake curl g++ git make nodejs npm && \
+    apt-get install -y --no-install-recommends ca-certificates cmake curl g++ git gnupg make unzip && \
+    curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor -o /usr/share/keyrings/nodesource.gpg && \
+    echo "deb [signed-by=/usr/share/keyrings/nodesource.gpg] https://deb.nodesource.com/node_${NODE_MAJOR}.x nodistro main" > /etc/apt/sources.list.d/nodesource.list && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends nodejs && \
     # GitHub CLI — the AHS PR tooling (tools/repo_manager.py) shells out to `gh`
     # for `gh pr create`. Without it, coding sessions can commit but never open a
     # PR. Installed from the official apt repo so it tracks the build arch.
@@ -57,7 +65,10 @@ RUN if [ "$INSTALL_BROWSER" = "true" ]; then \
         # Use the playwright bundled with @playwright/mcp so the browser
         # revision matches what the MCP server expects. ``--with-deps`` apt-installs
         # Chromium's shared libraries.
-        node /usr/local/lib/node_modules/@playwright/mcp/node_modules/playwright/cli.js install --with-deps chromium && \
+        node "$(npm root -g)/@playwright/mcp/node_modules/playwright/cli.js" install --with-deps chromium && \
+        # Make that same Playwright requireable by agent-written scripts and repo
+        # test suites (``NODE_PATH=$(npm root -g)``, ``require('playwright')``).
+        ln -s "@playwright/mcp/node_modules/playwright" "$(npm root -g)/playwright" && \
         chmod -R a+rX "$PLAYWRIGHT_BROWSERS_PATH" && \
         apt-get clean && rm -rf /var/lib/apt/lists/* /root/.npm /tmp/*; \
     fi

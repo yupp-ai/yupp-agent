@@ -55,6 +55,7 @@ from ypl.agent_harness_service.gateway import TRIGGER_TO_GATEWAY, GatewayRegistr
 from ypl.agent_harness_service.gateway.slack_prefetch import fetch_slack_thread_content
 from ypl.agent_harness_service.memory_materialization import materialize_memory_for_session
 from ypl.agent_harness_service.memory_store import MemoryCallerContext
+from ypl.agent_harness_service.service.agent_github_env import agent_github_env
 from ypl.agent_harness_service.service.agent_messaging import (
     check_agent_message_authz,
 )
@@ -114,6 +115,14 @@ logger = get_logger()
 # ---------------------------------------------------------------------------
 # FELLOW_AGENT message wrapping
 # ---------------------------------------------------------------------------
+
+
+async def _pre_spawn_with_github_env(
+    runner: ClaudeCodeRunner, prompt: str, context: RunContext, user_id: str | None
+) -> asyncio.subprocess.Process:
+    """Pre-spawn the CLI with the creator's per-turn GitHub env (see agent_github_env)."""
+    context.extra_env = await agent_github_env(context.session_id, user_id)
+    return await runner.pre_spawn(prompt, context)
 
 
 def _wrap_fellow_agent_content(sender_agent_name: str, raw_content: str) -> str:
@@ -2039,7 +2048,7 @@ async def create_session(request: SessionCreateRequest) -> SessionCreateResponse
                     session_context=context,
                 )
                 _pre_spawn_task = asyncio.create_task(
-                    ClaudeCodeRunner(_spawn_cfg).pre_spawn(request.message, _spawn_context)
+                    _pre_spawn_with_github_env(ClaudeCodeRunner(_spawn_cfg), request.message, _spawn_context, user_id)
                 )
                 logger.info(
                     "Subprocess pre-spawn started",

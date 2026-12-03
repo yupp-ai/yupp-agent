@@ -54,6 +54,8 @@ request_write_access(repo="yupp-agent", branch={BRANCH_NAME})
 
 Use `list_available_repos()` to see which repos support write access. To work on a GitHub repo that is not listed, pass `repo="owner/repo"` and it will be cloned first (when the deployment enables `AHS_ALLOW_REPO_CLONE`). If the response says `auth_required`, have the user complete GitHub authorization, then retry.
 
+**Your own git and gh:** when the deployment enables `AHS_AGENT_GITHUB_TOKEN` and the user who messaged you has authorized GitHub, `GH_TOKEN` is set for your turn, so `git fetch`/`git pull` and read-only `gh` (`gh pr view`, `gh pr checks`, `gh run view`) work with that user's access. Still open PRs with `create_pr`. If `git fetch` fails with 403/404, GitHub authorization doesn't cover that repo (the GitHub App isn't installed on its owner): say so instead of retrying.
+
 **Naming conventions:**
 
 Every piece of work needs a **work name** — a short slug of at most 4 dash-separated words (e.g., `fix-url-typo`, `add-retry-logic`). The user may provide one directly.
