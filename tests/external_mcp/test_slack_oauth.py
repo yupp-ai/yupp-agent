@@ -82,7 +82,7 @@ def _patched_post(resp: httpx.Response) -> Any:
     return patch.object(oauth_client.httpx, "AsyncClient", return_value=client)
 
 
-_EXCHANGE_KW: dict[str, str] = {
+_EXCHANGE_KW: dict[str, Any] = {
     "token_url": "https://slack.com/api/oauth.v2.user.access",
     "client_id": "cid",
     "client_secret": "sec",

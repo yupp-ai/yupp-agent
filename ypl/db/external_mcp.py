@@ -122,6 +122,15 @@ class McpServer(BaseModel, table=True):
     # agent's ``.mcp.json``.  Phase-2 proxying lives here; for now any
     # admin enabling an MCP implicitly accepts the agent reading its token.
     allow_token_to_agent: bool = Field(default=True, nullable=False)
+    # Set when a user added this server themselves on Lit's My MCPs page.
+    # Such a server is private to its owner: only they see it, and it is
+    # attached to their own agent sessions once connected, whatever the
+    # agent's ``external_mcps`` list says.  NULL = admin-registered, shared
+    # through ``mcp_server_roles``.
+    owner_user_id: str | None = Field(
+        default=None,
+        sa_column=Column(Text, ForeignKey("users.user_id", ondelete="CASCADE"), nullable=True, index=True),
+    )
 
     __table_args__ = (UniqueConstraint("slug", name="uq_mcp_servers_slug"),)
 

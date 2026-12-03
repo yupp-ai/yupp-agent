@@ -183,6 +183,8 @@ async def _refresh_oauth(
             client_id=server.oauth_config["client_id"],
             client_secret=client_secret,
             refresh_token=refresh,
+            auth_method=server.oauth_config.get("token_endpoint_auth_method") or "client_secret_post",
+            extra_params=server.oauth_config.get("token_params"),
         )
     except Exception as e:
         # Stamp the grant so the UI can surface "reconnect needed" without
@@ -272,8 +274,9 @@ async def resolve_bearer(
     if needs_refresh:
         secrets = await session.get(McpServerSecrets, server.mcp_server_id)
         client_secret_enc = secrets.oauth_client_secret_enc if secrets else None
-        client_secret = crypto.decrypt(client_secret_enc) if client_secret_enc else None
-        if not client_secret:
+        client_secret = (crypto.decrypt(client_secret_enc) if client_secret_enc else None) or ""
+        # A PKCE-only public client (dynamically registered MCPs) has no secret.
+        if not client_secret and not oauth_client.is_public_client(server.oauth_config or {}):
             logger.error(
                 "OAUTH_OBO server has no client_secret; cannot refresh",
                 mcp_server_id=str(server.mcp_server_id),

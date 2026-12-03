@@ -26,7 +26,7 @@ import secrets
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import httpx
 import jwt
@@ -69,6 +69,7 @@ def sign_state(
     return_to: str = "",
     ttl_s: int = _STATE_DEFAULT_TTL_S,
     code_verifier: str = "",
+    popup: bool = False,
 ) -> str:
     """Encode an opaque ``state`` token the provider will echo back.
 
@@ -87,6 +88,9 @@ def sign_state(
         # on the confidential client_secret arti also verifies; the signature
         # alone prevents an attacker substituting their own challenge/verifier.
         "cv": code_verifier,
+        # Started from a popup window: the callback closes it instead of
+        # redirecting to ``return_to``.
+        "pop": popup,
         "iat": now,
         "exp": now + ttl_s,
         "nonce": jwt.utils.base64url_encode(time.time_ns().to_bytes(16, "big")).decode(),
@@ -145,6 +149,33 @@ def build_authorize_url(
     return f"{authorize_url}{sep}{urlencode(params)}"
 
 
+def _token_request(
+    *,
+    client_id: str,
+    client_secret: str,
+    auth_method: str,
+    data: dict[str, str],
+    extra_params: dict[str, str] | None,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Build ``(form_data, headers)`` for a token-endpoint POST.
+
+    ``auth_method`` is the RFC 7591 ``token_endpoint_auth_method``:
+    ``client_secret_post`` (default; secret in the body), ``client_secret_basic``
+    (HTTP Basic) or ``none`` (public client, PKCE only, no secret).  An empty
+    ``client_secret`` is never sent, whatever the method says.
+    """
+    form = {**data, **(extra_params or {})}
+    headers = {"Accept": "application/json"}
+    if auth_method == "client_secret_basic" and client_secret:
+        raw = f"{quote(client_id, safe='')}:{quote(client_secret, safe='')}".encode()
+        headers["Authorization"] = "Basic " + base64.b64encode(raw).decode("ascii")
+    else:
+        form["client_id"] = client_id
+        if client_secret and auth_method != "none":
+            form["client_secret"] = client_secret
+    return form, headers
+
+
 async def exchange_code(
     *,
     token_url: str,
@@ -153,26 +184,28 @@ async def exchange_code(
     code: str,
     redirect_uri: str,
     code_verifier: str = "",
+    auth_method: str = "client_secret_post",
+    extra_params: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Trade an authorization ``code`` for an access (+ refresh) token.
 
     Returns the parsed JSON body the provider sent back.  Standard fields:
     ``access_token``, ``token_type``, ``expires_in`` (seconds),
-    ``refresh_token`` (sometimes), ``scope``.
+    ``refresh_token`` (sometimes), ``scope``.  ``extra_params`` carries
+    provider extras such as RFC 8707 ``resource`` for MCP servers.
     """
+    data = {"grant_type": "authorization_code", "code": code, "redirect_uri": redirect_uri}
+    if code_verifier:
+        data["code_verifier"] = code_verifier
+    form, headers = _token_request(
+        client_id=client_id,
+        client_secret=client_secret,
+        auth_method=auth_method,
+        data=data,
+        extra_params=extra_params,
+    )
     async with httpx.AsyncClient(timeout=20) as client:
-        resp = await client.post(
-            token_url,
-            data={
-                "grant_type": "authorization_code",
-                "code": code,
-                "redirect_uri": redirect_uri,
-                "client_id": client_id,
-                "client_secret": client_secret,
-                **({"code_verifier": code_verifier} if code_verifier else {}),
-            },
-            headers={"Accept": "application/json"},
-        )
+        resp = await client.post(token_url, data=form, headers=headers)
     if resp.status_code >= 400:
         raise RuntimeError(f"Token exchange failed ({resp.status_code}): {resp.text[:500]}")
     return _checked_token_payload(resp, "Token exchange")
@@ -184,23 +217,23 @@ async def refresh_access_token(
     client_id: str,
     client_secret: str,
     refresh_token: str,
+    auth_method: str = "client_secret_post",
+    extra_params: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Refresh an access token.  Returns the new JSON payload.
 
     Providers may or may not echo a fresh ``refresh_token``; if absent,
     the caller should keep the existing one.
     """
+    form, headers = _token_request(
+        client_id=client_id,
+        client_secret=client_secret,
+        auth_method=auth_method,
+        data={"grant_type": "refresh_token", "refresh_token": refresh_token},
+        extra_params=extra_params,
+    )
     async with httpx.AsyncClient(timeout=20) as client:
-        resp = await client.post(
-            token_url,
-            data={
-                "grant_type": "refresh_token",
-                "refresh_token": refresh_token,
-                "client_id": client_id,
-                "client_secret": client_secret,
-            },
-            headers={"Accept": "application/json"},
-        )
+        resp = await client.post(token_url, data=form, headers=headers)
     if resp.status_code >= 400:
         raise RuntimeError(f"Token refresh failed ({resp.status_code}): {resp.text[:500]}")
     return _checked_token_payload(resp, "Token refresh")
@@ -218,6 +251,11 @@ def _checked_token_payload(resp: httpx.Response, what: str) -> dict[str, Any]:
         err = payload.get("error") or "no access_token in response"
         raise RuntimeError(f"{what} failed: {err}")
     return payload
+
+
+def is_public_client(oauth_config: dict[str, Any]) -> bool:
+    """True when the server's OAuth client has no secret (PKCE-only)."""
+    return oauth_config.get("token_endpoint_auth_method") == "none"
 
 
 def parse_scopes(scope: str | None) -> list[str] | None:

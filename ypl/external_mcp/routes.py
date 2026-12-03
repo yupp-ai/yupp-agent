@@ -3,7 +3,7 @@
 Mounted by ``ypl/mono_server/server.py`` at ``/mcp_oauth`` so the final URLs
 are:
 
-  GET  /mcp_oauth/start?server=<slug>&return_to=<url>
+  GET  /mcp_oauth/start?server=<slug>&return_to=<url>[&popup=1]
   GET  /mcp_oauth/callback?code&state
   POST /mcp_oauth/revoke?server=<slug>
   POST /mcp_oauth/m2m/set?server=<slug>   body: {"api_key": "..."}
@@ -22,6 +22,7 @@ without a side channel.
 """
 
 from __future__ import annotations
+import html
 import os
 from typing import Any
 from urllib.parse import urlencode
@@ -71,6 +72,7 @@ async def start_oauth(
     server: str = Query(..., description="MCP slug to connect"),
     user_id: str = Query(..., description="Lit-resolved user_id of the connecting user"),
     return_to: str = Query("", description="URL to land on after the callback"),
+    popup: bool = Query(False, description="Opened in a popup: close it when done instead of redirecting"),
 ) -> RedirectResponse:
     """Begin an OAuth authorization flow.  Lit calls this on a Connect click.
 
@@ -82,6 +84,9 @@ async def start_oauth(
     endpoint, add your own auth here.
     """
     srv = await _get_server_by_slug(server)
+    if srv.owner_user_id is not None and srv.owner_user_id != user_id:
+        # A user-added server is private to the user who added it.
+        raise HTTPException(status_code=404, detail=f"Unknown or disabled MCP: {server!r}")
     if srv.auth_type != McpAuthType.OAUTH_OBO:
         raise HTTPException(status_code=400, detail=f"{server!r} is not OAUTH_OBO")
 
@@ -95,7 +100,7 @@ async def start_oauth(
 
     code_verifier, code_challenge = oauth_client.generate_pkce()
     state = oauth_client.sign_state(
-        user_id=user_id, server_slug=server, return_to=return_to, code_verifier=code_verifier
+        user_id=user_id, server_slug=server, return_to=return_to, code_verifier=code_verifier, popup=popup
     )
     authorize = oauth_client.build_authorize_url(
         authorize_url=cfg["authorize_url"],
@@ -122,10 +127,17 @@ async def oauth_callback(
     """Exchange the provider's ``code`` for tokens, store the grant,
     redirect the user back to ``return_to``."""
     if error:
+        # The state is still worth decoding so a popup failure keeps its
+        # "close this window" affordance; an invalid one changes nothing here.
+        try:
+            popup = bool(oauth_client.verify_state(state).get("pop")) if state else False
+        except ValueError:
+            popup = False
         return _result_page(
             ok=False,
             message=f"Provider returned error: {error} — {error_description or ''}",
             return_to="",
+            popup=popup,
         )
     if not code or not state:
         raise HTTPException(status_code=400, detail="missing code or state")
@@ -139,17 +151,22 @@ async def oauth_callback(
     user_id = claims["sub"]
     return_to = claims.get("ret", "") or ""
     code_verifier = claims.get("cv", "") or ""
+    popup = bool(claims.get("pop"))
 
     srv = await _get_server_by_slug(slug)
     cfg = srv.oauth_config or {}
 
     async with get_async_session() as session:
         secrets = await session.get(McpServerSecrets, srv.mcp_server_id)
-        if not secrets or not secrets.oauth_client_secret_enc:
-            return _result_page(ok=False, message=f"Server {slug!r} missing client_secret", return_to=return_to)
-        client_secret = crypto.decrypt(secrets.oauth_client_secret_enc)
-        if not client_secret:
-            return _result_page(ok=False, message="client_secret decrypt failed", return_to=return_to)
+        client_secret = ""
+        if secrets and secrets.oauth_client_secret_enc:
+            client_secret = crypto.decrypt(secrets.oauth_client_secret_enc) or ""
+            if not client_secret:
+                return _result_page(ok=False, message="client_secret decrypt failed", return_to=return_to, popup=popup)
+        elif not oauth_client.is_public_client(cfg):
+            return _result_page(
+                ok=False, message=f"Server {slug!r} missing client_secret", return_to=return_to, popup=popup
+            )
 
         try:
             payload = await oauth_client.exchange_code(
@@ -159,10 +176,12 @@ async def oauth_callback(
                 code=code,
                 redirect_uri=_redirect_uri(request),
                 code_verifier=code_verifier,
+                auth_method=cfg.get("token_endpoint_auth_method") or "client_secret_post",
+                extra_params=cfg.get("token_params"),
             )
         except Exception as e:
             logger.warning("MCP OAuth code exchange failed", slug=slug, user_id=user_id, error=str(e))
-            return _result_page(ok=False, message=f"Token exchange failed: {e}", return_to=return_to)
+            return _result_page(ok=False, message=f"Token exchange failed: {e}", return_to=return_to, popup=popup)
 
         await grants.upsert_oauth_grant(
             session,
@@ -176,9 +195,9 @@ async def oauth_callback(
         )
         await session.commit()
 
-    if return_to:
+    if return_to and not popup:
         return RedirectResponse(return_to, status_code=302)
-    return _result_page(ok=True, message=f"Connected to {srv.display_name}.", return_to="")
+    return _result_page(ok=True, message=f"Connected to {srv.display_name}.", return_to=return_to, popup=popup)
 
 
 @router.post("/revoke")
@@ -215,22 +234,37 @@ async def m2m_set(server: str, body: M2MSetBody) -> dict[str, Any]:
     return {"ok": True}
 
 
-def _result_page(*, ok: bool, message: str, return_to: str) -> HTMLResponse:
-    """Tiny HTML page shown when we don't have a ``return_to`` to redirect.
+def _result_page(*, ok: bool, message: str, return_to: str, popup: bool = False) -> HTMLResponse:
+    """Tiny HTML page for the end of the flow.
 
-    Production deploys *should* always pass return_to; this is the fallback
-    so a misconfigured Connect link still produces a readable result.
+    Shown when the flow ran in a popup (success closes the window and tells
+    the opener, which reloads), or when there is no ``return_to`` to
+    redirect to, or on any failure.
     """
-    href = return_to or ""
     badge = "✓ Connected" if ok else "✗ Failed"
     color = "#1a7f37" if ok else "#cf222e"
-    link = f'<p><a href="{href}">Back to Lit</a></p>' if href else ""
+    safe_msg = html.escape(message)
+    if popup:
+        link = '<p><button onclick="window.close()">Close this window</button></p>'
+    elif return_to:
+        link = f'<p><a href="{html.escape(return_to, quote=True)}">Back to Lit</a></p>'
+    else:
+        link = ""
+    script = ""
+    if popup and ok:
+        # The opener may be gone (closed tab) or cut off by the provider's
+        # Cross-Origin-Opener-Policy; the Lit page also reloads on focus, so
+        # both calls are best-effort.
+        script = """<script>
+try { window.opener && window.opener.postMessage({type: "mcp_oauth_done"}, "*"); } catch (e) {}
+setTimeout(function () { window.close(); }, 600);
+</script>"""
     qs = urlencode({"slug_result": "ok" if ok else "fail"})
-    html = f"""<!doctype html><meta charset=utf-8>
+    page = f"""<!doctype html><meta charset=utf-8>
 <title>{badge}</title>
 <style>body{{font:15px -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;color:#1f2328;
   max-width:560px;margin:60px auto;padding:0 24px}}
   h1{{color:{color}}}</style>
-<h1>{badge}</h1><p>{message}</p>{link}
-<p style="color:#57606a;font-size:12px">{qs}</p>"""
-    return HTMLResponse(html)
+<h1>{badge}</h1><p>{safe_msg}</p>{link}
+<p style="color:#57606a;font-size:12px">{qs}</p>{script}"""
+    return HTMLResponse(page)
