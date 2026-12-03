@@ -161,10 +161,12 @@ def resolve_mcp_servers(
     # Drop disabled servers
     servers = {k: v for k, v in base_servers.items() if not v.get("disabled")}
 
-    # Merge external MCPs (Gmail, Drive, Calendar, …).  Import is local so
-    # the runtime path doesn't pay for SQLAlchemy + Fernet on every resolve
-    # when no agent declares any external_mcps.
-    if external_mcps and user_id:
+    # Merge external MCPs (Gmail, Drive, Calendar, …) plus any MCP the user
+    # added for themselves on Lit's My MCPs page — which is why this runs
+    # whenever the session has a user, even when the agent declares none.
+    # Import is local so the runtime path doesn't pay for SQLAlchemy + Fernet
+    # in sessions with no user.
+    if user_id:
         import asyncio
         import uuid as _uuid
 
@@ -199,7 +201,7 @@ def resolve_mcp_servers(
                     build_external_mcp_entries(
                         user_id=user_id,
                         agent_id=agent_uuid,
-                        requested_slugs=external_mcps,
+                        requested_slugs=list(external_mcps or []),
                         agent_session_id=sess_uuid,
                     ),
                 )
@@ -212,7 +214,7 @@ def resolve_mcp_servers(
                 external_mcps=external_mcps,
                 session_id=session_id,
             )
-            unavailable = [{"slug": s, "reason": f"resolver crashed: {type(e).__name__}"} for s in external_mcps]
+            unavailable = [{"slug": s, "reason": f"resolver crashed: {type(e).__name__}"} for s in external_mcps or []]
         servers.update(ext_servers)
         if unavailable:
             logger.info(

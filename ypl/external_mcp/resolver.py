@@ -11,6 +11,10 @@ When a user is missing a grant, or a refresh fails, we don't fail the
 turn — we just omit that server and append a one-line ``unavailable_mcps``
 field to the resolver result so the harness can warn the agent via the
 SYSTEM channel.
+
+Servers a user added for themselves (``McpServer.owner_user_id``) are
+attached to every session that user drives, on top of the agent's list;
+an unconnected one is skipped silently rather than reported unavailable.
 """
 
 from __future__ import annotations
@@ -66,6 +70,9 @@ async def _allowed_servers_for(
 
     allowed: list[McpServer] = []
     for srv in servers:
+        # Another user's private server is never theirs to attach.
+        if srv.owner_user_id is not None and srv.owner_user_id != user_id:
+            continue
         # Role gate: user's roles must intersect the server's allowed roles.
         role_rows = (
             await session.exec(
@@ -89,6 +96,19 @@ async def _allowed_servers_for(
     # Preserve agent-config order
     by_slug = {s.slug: s for s in allowed}
     return [by_slug[s] for s in requested_slugs if s in by_slug]
+
+
+async def _owned_servers(session: AsyncSession, *, user_id: str, exclude: set[str]) -> list[McpServer]:
+    """The user's own enabled servers, minus ones the agent already asked for."""
+    rows = (
+        await session.exec(
+            select(McpServer)
+            .where(McpServer.owner_user_id == user_id)
+            .where(McpServer.enabled.is_(True))  # type: ignore[attr-defined]
+            .order_by(McpServer.slug)
+        )
+    ).all()
+    return [s for s in rows if s.slug not in exclude]
 
 
 def _auth_headers(srv: McpServer, credential: str) -> dict[str, str]:
@@ -180,9 +200,6 @@ async def build_external_mcp_entries(
     the caller can surface to the agent ("you asked for gmail but the user
     hasn't connected it yet — point them at https://lit.<apex>/my_mcps").
     """
-    if not requested_slugs:
-        return {}, []
-
     servers_out: dict[str, Any] = {}
     unavailable: list[dict[str, str]] = []
 
@@ -194,8 +211,10 @@ async def build_external_mcp_entries(
         unavailable.extend(
             {"slug": slug, "reason": "not allowed or disabled"} for slug in requested_slugs if slug not in allowed_slugs
         )
+        owned = await _owned_servers(session, user_id=user_id, exclude=set(requested_slugs))
+        owned_ids = {s.mcp_server_id for s in owned}
 
-        for srv in servers:
+        for srv in [*servers, *owned]:
             if not srv.allow_token_to_agent and srv.auth_type != McpAuthType.NONE:
                 # Phase-2 will introduce a sidecar proxy; until then this is
                 # a hard refusal so we don't leak a sensitive token.
@@ -206,6 +225,8 @@ async def build_external_mcp_entries(
                 session, srv=srv, user_id=user_id, agent_session_id=agent_session_id
             )
             if headers is None:
+                if srv.mcp_server_id in owned_ids:
+                    continue  # the user added it but hasn't connected it yet
                 unavailable.append({"slug": srv.slug, "reason": reason or "unavailable"})
                 continue
 
