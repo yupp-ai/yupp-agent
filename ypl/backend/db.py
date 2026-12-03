@@ -24,6 +24,7 @@ from sqlalchemy.exc import (
 )
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlalchemy.orm.exc import StaleDataError
+from sqlalchemy.pool import NullPool
 from sqlmodel import Session, create_engine
 from sqlmodel.ext.asyncio.session import AsyncSession
 from tenacity import (
@@ -382,6 +383,35 @@ async def get_async_session_read_replica() -> AsyncGenerator[AsyncSession, None]
     """Read-replica session using settings.DEFAULT_DB."""
     async with get_async_session_for(settings.DEFAULT_DB, replica=True) as session:
         yield session
+
+
+@asynccontextmanager
+async def get_isolated_async_session() -> AsyncGenerator[AsyncSession, None]:
+    """Session on a throwaway, unpooled engine, for coroutines run on a short-lived event loop.
+
+    The shared engines pool asyncpg connections, and each connection belongs to the
+    event loop that opened it.  Code that runs a coroutine with ``asyncio.run`` in a
+    worker thread (e.g. the runner resolving a session's external MCPs) would borrow a
+    connection from another loop and fail with "attached to a different loop".  This
+    opens one connection on the current loop and disposes of it on exit.
+    """
+    conn = settings.get_pg_connection(settings.DEFAULT_DB)
+    if settings.ENABLE_CLOUD_SQL_CONNECTOR and conn.cloud_sql_proxy_socket:
+        # The Cloud SQL connector is itself loop-bound; keep the shared engine there.
+        async with get_async_session_for(settings.DEFAULT_DB) as shared:
+            yield shared
+        return
+    eng = create_async_engine(
+        str(settings.db_url_for(settings.DEFAULT_DB, async_mode=True)),
+        poolclass=NullPool,
+        connect_args={"ssl": settings.db_ssl_mode, **_PGBOUNCER_CONNECT_ARGS},
+    )
+    session = async_sessionmaker(eng, class_=AsyncSession, expire_on_commit=False)()
+    try:
+        yield session
+    finally:
+        await _close_session_safely(session)
+        await eng.dispose()
 
 
 async def periodically_export_db_metrics() -> None:
