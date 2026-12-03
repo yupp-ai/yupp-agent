@@ -41,6 +41,7 @@ from sqlalchemy import Enum as sa_Enum
 from sqlalchemy.dialects import postgresql
 from sqlmodel import Field, SQLModel
 
+from ypl.db import agent_harness, rbac, users  # noqa: F401  # register FK target tables (standalone Lit pages)
 from ypl.db.base import BaseModel
 
 
