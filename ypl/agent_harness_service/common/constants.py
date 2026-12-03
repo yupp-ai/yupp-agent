@@ -43,6 +43,15 @@ AHS_REPOS_DIR = os.environ.get("AHS_REPOS_DIR", os.path.join(AHS_DATA_DIR, "repo
 # enable on single-tenant deployments.
 AHS_ALLOW_REPO_CLONE = os.environ.get("AHS_ALLOW_REPO_CLONE", "").strip().lower() in ("1", "true", "yes")
 
+# When true, each Claude agent turn gets the requesting user's GitHub token as GH_TOKEN,
+# so the agent's own git and gh commands (fetch, pull, gh pr view, ...) work with
+# that user's access. The token reaches only the agent's CLI subprocess, is
+# looked up (and refreshed) per turn, and is never logged. Off by default; only
+# enable where agents may act on GitHub as the user who messaged them. Codex
+# agents don't get it yet: their app-server outlives a turn, so a token set at
+# start would go stale and could serve another user.
+AHS_AGENT_GITHUB_TOKEN = os.environ.get("AHS_AGENT_GITHUB_TOKEN", "").strip().lower() in ("1", "true", "yes")
+
 # Skills directory: contains SKILL.md files loaded on-demand by Claude Code.
 # For non-Claude-Code executors, build_system_prompt() inlines skill content
 # into the system prompt since those executors cannot invoke skills.

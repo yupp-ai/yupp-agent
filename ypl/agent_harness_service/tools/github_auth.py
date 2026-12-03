@@ -211,7 +211,14 @@ async def _get_valid_github_token(session_id: str) -> str | None:
     user_id = await _get_current_message_user_id(session_id)
     if not user_id:
         return None
+    return await _get_valid_github_token_for_user(user_id, session_id)
 
+
+async def _get_valid_github_token_for_user(user_id: str, session_id: str) -> str | None:
+    """Return a valid (refreshed if needed) GitHub token for ``user_id``, or None.
+
+    ``session_id`` only records an auth failure, so the session can report it.
+    """
     token_data = await get_github_token_data(user_id)
     if not token_data:
         return None

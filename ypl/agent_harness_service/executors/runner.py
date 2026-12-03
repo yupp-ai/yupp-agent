@@ -19,7 +19,7 @@ import time
 import uuid
 from abc import ABC, abstractmethod
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -255,12 +255,15 @@ _BLOCKED_SUBSTRINGS: tuple[str, ...] = (
 )
 
 
-def build_subprocess_env() -> dict[str, str]:
+def build_subprocess_env(extra_env: Mapping[str, str] | None = None) -> dict[str, str]:
     """Build a filtered env dict for CLI subprocesses.
 
     Uses an allowlist approach: only explicitly approved env vars pass through.
     A secondary blocklist catches vars that must never leak even if someone
     accidentally adds them to the allowlist in the future.
+
+    ``extra_env`` holds per-turn values the wiring layer chose to hand this
+    subprocess (e.g. the requesting user's GH_TOKEN); they are added as given.
     """
     env: dict[str, str] = {}
     for key, value in os.environ.items():
@@ -298,6 +301,8 @@ def build_subprocess_env() -> dict[str, str]:
     if os.path.isdir(venv_bin) and venv_bin not in env["PATH"].split(":"):
         env["PATH"] = f"{venv_bin}:{env['PATH']}"
 
+    if extra_env:
+        env.update(extra_env)
     return env
 
 
@@ -404,6 +409,9 @@ class RunContext(BaseModel):
     # ClaudeCodeRunner to compute queue_wait_ms = now - created_at, which
     # measures the gap between session creation and when the CLI starts.
     session_created_at: datetime | None = None
+    # Per-turn env for the CLI subprocess, set by the wiring layer (e.g. the
+    # requesting user's GH_TOKEN). Kept out of repr and dumps so it never logs.
+    extra_env: dict[str, str] = Field(default_factory=dict, repr=False, exclude=True)
 
 
 class AgentRunner(ABC):
@@ -858,7 +866,7 @@ class ClaudeCodeRunner(AgentRunner):
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             limit=10 * 1024 * 1024,
-            env=build_subprocess_env(),
+            env=build_subprocess_env(context.extra_env),
         )
 
     @staticmethod
@@ -966,7 +974,7 @@ class ClaudeCodeRunner(AgentRunner):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 limit=stream_limit,
-                env=build_subprocess_env(),
+                env=build_subprocess_env(context.extra_env),
             )
 
         # Increase OS pipe buffers from 64 KB → 4 MB to reduce context switches

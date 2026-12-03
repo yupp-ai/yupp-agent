@@ -41,6 +41,7 @@ from ypl.agent_harness_service.core.subagent_queue import MAX_SUBAGENT_DEPTH, Su
 from ypl.agent_harness_service.executors.codex_app_server_runner import CodexAppServerRunner
 from ypl.agent_harness_service.executors.raw_executor import run_raw_executor
 from ypl.agent_harness_service.executors.runner import ClaudeCodeRunner, RunContext
+from ypl.agent_harness_service.service.agent_github_env import agent_github_env
 from ypl.agent_harness_service.service.state import (
     MAX_CONCURRENT_CLAUDE_CODE,
     MAX_CONCURRENT_CODEX,
@@ -859,6 +860,14 @@ async def _execute_harnessed(
             workspace=workspace,
             session_context=session_context,
             session_created_at=session_created_at,
+            # The requester comes from the context the parent passed down; the
+            # subagent session itself has no per-turn user recorded.
+            extra_env=await agent_github_env(
+                sid,
+                (session_context.get("current_turn_user_id") or session_context.get("user_id"))
+                if session_context
+                else None,
+            ),
         )
 
         # Collect output and raw events for DB persistence

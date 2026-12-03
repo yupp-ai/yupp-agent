@@ -225,3 +225,30 @@ class TestBuildSubprocessEnv:
         result = self._build_with_env(env)
         assert result["PATH"] == "/home/agent/.local/bin"
         assert not result["PATH"].endswith(":")
+
+
+class TestExtraEnv:
+    """Per-turn values from the wiring layer (e.g. the requester's GH_TOKEN)."""
+
+    def _build(self, env: dict[str, str], extra: dict[str, str] | None) -> dict[str, str]:
+        with (
+            patch("ypl.agent_harness_service.executors.runner.os.environ", env),
+            patch("ypl.agent_harness_service.executors.runner.os.path.isdir", return_value=False),
+        ):
+            return build_subprocess_env(extra)
+
+    def test_extra_env_is_added(self) -> None:
+        result = self._build({"PATH": "/usr/bin"}, {"GH_TOKEN": "ghu_user"})
+        assert result["GH_TOKEN"] == "ghu_user"
+
+    def test_host_gh_token_is_not_forwarded_without_extra(self) -> None:
+        result = self._build({"PATH": "/usr/bin", "GH_TOKEN": "ghu_host"}, None)
+        assert "GH_TOKEN" not in result
+
+    def test_run_context_never_shows_extra_env(self) -> None:
+        from ypl.agent_harness_service.executors.runner import RunContext
+
+        ctx = RunContext(session_id="s", extra_env={"GH_TOKEN": "ghu_secret"})
+        assert "ghu_secret" not in repr(ctx)
+        assert "ghu_secret" not in str(ctx.model_dump())
+        assert ctx.extra_env == {"GH_TOKEN": "ghu_secret"}

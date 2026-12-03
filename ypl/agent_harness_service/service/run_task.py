@@ -53,6 +53,7 @@ from ypl.agent_harness_service.executors.runner import (
 )
 from ypl.agent_harness_service.gateway import TRIGGER_TO_GATEWAY, GatewayRegistry
 from ypl.agent_harness_service.gateway.base import Gateway
+from ypl.agent_harness_service.service.agent_github_env import agent_github_env
 from ypl.agent_harness_service.service.message_helpers import (
     _extract_visible_content,
     _scrub_null_bytes,
@@ -572,6 +573,11 @@ async def _run_agent_task(
                 is_task=is_task,
                 session_context=session_context,
                 session_created_at=session_created_at,
+                # current_turn_user_id is persisted with the turn, so it survives a
+                # restart that clears the in-memory current-user map.
+                extra_env=await agent_github_env(
+                    str(agent_session_id), (session_context or {}).get("current_turn_user_id")
+                ),
             )
 
             events: list[dict] = []
