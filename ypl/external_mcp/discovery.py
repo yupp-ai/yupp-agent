@@ -78,10 +78,19 @@ def normalize_url(raw: str) -> str:
     parsed = urlparse(url)
     if parsed.scheme not in ("https", "http") or not parsed.netloc:
         raise DiscoveryError("Enter a full http(s) URL, e.g. https://mcp.example.com/mcp")
-    host = (parsed.hostname or "").lower()
-    if parsed.scheme == "http" and host not in ("localhost", "127.0.0.1", "::1"):
-        raise DiscoveryError("Use https:// (plain http is only allowed for localhost).")
+    if parsed.scheme != "https":
+        raise DiscoveryError("Use an https:// URL.")
     return urlunparse(parsed._replace(fragment=""))
+
+
+def _checked(url: str, what: str) -> str:
+    """A URL the server pointed us at (metadata, endpoints) must be https too."""
+    if not url:
+        return ""
+    try:
+        return normalize_url(url)
+    except DiscoveryError as e:
+        raise DiscoveryError(f"The server's {what} ({url[:100]}) is not an https URL.") from e
 
 
 def guess_transport(url: str) -> McpTransport:
@@ -190,7 +199,7 @@ async def discover(raw_url: str, *, client: httpx.AsyncClient | None = None) -> 
         params = parse_www_authenticate(challenge) if challenge else {}
         prm: dict[str, Any] | None = None
         if params.get("resource_metadata"):
-            prm = await _get_json(client, params["resource_metadata"])
+            prm = await _get_json(client, _checked(params["resource_metadata"], "resource metadata URL"))
         if prm is None:
             for candidate in _prm_candidates(url):
                 prm = await _get_json(client, candidate)
@@ -203,7 +212,7 @@ async def discover(raw_url: str, *, client: httpx.AsyncClient | None = None) -> 
             )
 
         auth_servers = (prm or {}).get("authorization_servers") or []
-        issuer = str(auth_servers[0]) if auth_servers else _origin(url)
+        issuer = _checked(str(auth_servers[0]), "authorization server") if auth_servers else _origin(url)
         as_meta: dict[str, Any] | None = None
         for candidate in _as_metadata_candidates(issuer):
             as_meta = await _get_json(client, candidate)
@@ -232,9 +241,9 @@ async def discover(raw_url: str, *, client: httpx.AsyncClient | None = None) -> 
             auth_required=True,
             resource=str((prm or {}).get("resource") or url) if prm is not None else "",
             issuer=issuer,
-            authorize_url=str(as_meta["authorization_endpoint"]),
-            token_url=str(as_meta["token_endpoint"]),
-            registration_url=str(as_meta.get("registration_endpoint") or ""),
+            authorize_url=_checked(str(as_meta["authorization_endpoint"]), "authorize endpoint"),
+            token_url=_checked(str(as_meta["token_endpoint"]), "token endpoint"),
+            registration_url=_checked(str(as_meta.get("registration_endpoint") or ""), "registration endpoint"),
             scopes=scopes,
             token_auth_methods=[str(m) for m in as_meta.get("token_endpoint_auth_methods_supported") or []],
         )
@@ -278,7 +287,13 @@ async def register_client(
         if own_client:
             await client.aclose()
     if resp.status_code >= 400:
-        raise DiscoveryError(f"Client registration failed (HTTP {resp.status_code}): {resp.text[:300]}")
+        # Only the OAuth error fields, never the raw body.
+        try:
+            err = resp.json()
+            detail = f"{err.get('error', '')} {err.get('error_description', '')}".strip()[:200]
+        except (ValueError, AttributeError):
+            detail = ""
+        raise DiscoveryError(f"Client registration failed (HTTP {resp.status_code}) {detail}".strip())
     try:
         data = resp.json()
     except ValueError as e:

@@ -192,20 +192,26 @@ def resolve_mcp_servers(
         # this session" rather than killing the agent runner.
         ext_servers: dict[str, Any] = {}
         unavailable: list[dict[str, str]] = []
-        try:
-            import concurrent.futures
+        # A user's own (Lit-added) servers only go into sessions that user
+        # started: in a session someone else owns, another participant could
+        # read the tokens out of ``.mcp.json``.
+        session_owner = ctx.get("user_id") or ctx.get("yupp_user_id")
+        include_owned = not session_owner or session_owner == user_id
+        import concurrent.futures
 
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                future = pool.submit(
-                    asyncio.run,
-                    build_external_mcp_entries(
-                        user_id=user_id,
-                        agent_id=agent_uuid,
-                        requested_slugs=list(external_mcps or []),
-                        agent_session_id=sess_uuid,
-                    ),
-                )
-                ext_servers, unavailable = future.result(timeout=20)
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        try:
+            future = pool.submit(
+                asyncio.run,
+                build_external_mcp_entries(
+                    user_id=user_id,
+                    agent_id=agent_uuid,
+                    requested_slugs=list(external_mcps or []),
+                    agent_session_id=sess_uuid,
+                    include_owned=include_owned,
+                ),
+            )
+            ext_servers, unavailable = future.result(timeout=20)
         except Exception as e:
             logger.warning(
                 "external MCP resolution failed; agent will run without external MCP servers this session",
@@ -215,6 +221,10 @@ def resolve_mcp_servers(
                 session_id=session_id,
             )
             unavailable = [{"slug": s, "reason": f"resolver crashed: {type(e).__name__}"} for s in external_mcps or []]
+        finally:
+            # Don't wait for a resolver stuck past the timeout (a slow token
+            # endpoint); its thread finishes on its own.
+            pool.shutdown(wait=False)
         servers.update(ext_servers)
         if unavailable:
             logger.info(
@@ -307,7 +317,7 @@ def build_codex_mcp_args(
         if not url:
             continue
 
-        args += ["-c", f'mcp_servers.{name}.url="{url}"']
+        args += ["-c", f"mcp_servers.{name}.url={json.dumps(url)}"]
 
         if name == "harness":
             # Harness auth: Bearer token = "<secret>:<session_id>" via env var.

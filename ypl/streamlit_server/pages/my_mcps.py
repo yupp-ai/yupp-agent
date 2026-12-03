@@ -221,7 +221,16 @@ def _oauth_popup_button(label: str, url: str, key: str) -> None:
   const url = {json.dumps(url)};
   const top = window.top;
   let armed = false;
-  function reload() {{ try {{ top.location.reload(); }} catch (e) {{ window.location.reload(); }} }}
+  // The component iframe is sandboxed without allow-top-navigation, so a
+  // reload started from here is blocked. It is same-origin, though: run the
+  // reload as a script of the top document itself.
+  function reload() {{
+    try {{
+      const s = top.document.createElement("script");
+      s.textContent = "window.location.reload()";
+      top.document.head.appendChild(s);
+    }} catch (e) {{}}
+  }}
   window.addEventListener("message", function (e) {{
     if (e.data && e.data.type === "mcp_oauth_done") reload();
   }});
@@ -347,10 +356,15 @@ with st.expander("➕ Add an MCP", expanded=bool(st.session_state.get(_PENDING_K
                     client_secret=csec.strip(),
                     token_endpoint_auth_method="client_secret_post" if csec.strip() else "none",
                 )
-                slug = run_coroutine_in_lit_worker(_add_server(user_id, disc_p, pending["name"], reg), timeout=15)
-                st.session_state.pop(_PENDING_KEY, None)
-                st.session_state[_ADDED_KEY] = slug
-                st.rerun()
+                try:
+                    slug = run_coroutine_in_lit_worker(_add_server(user_id, disc_p, pending["name"], reg), timeout=15)
+                except Exception as e:
+                    logger.warning("Add MCP (manual client) failed", user_id=user_id, error=str(e))
+                    st.error(f"Could not add this server: {type(e).__name__}: {e}")
+                else:
+                    st.session_state.pop(_PENDING_KEY, None)
+                    st.session_state[_ADDED_KEY] = slug
+                    st.rerun()
 
 
 # ----------------------- Server list -----------------------

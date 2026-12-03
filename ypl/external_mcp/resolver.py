@@ -192,6 +192,7 @@ async def build_external_mcp_entries(
     agent_id: uuid.UUID | None,
     requested_slugs: list[str],
     agent_session_id: uuid.UUID | None = None,
+    include_owned: bool = True,
 ) -> tuple[dict[str, Any], list[dict[str, str]]]:
     """Return ``(servers_dict, unavailable)``.
 
@@ -199,6 +200,10 @@ async def build_external_mcp_entries(
     ``mcpServers`` block).  ``unavailable`` lists ``{slug, reason}`` items
     the caller can surface to the agent ("you asked for gmail but the user
     hasn't connected it yet — point them at https://lit.<apex>/my_mcps").
+
+    ``include_owned`` adds the user's own servers (see module docstring); the
+    caller turns it off in sessions someone else started, so one user's
+    personal tokens never land in a workspace another user drives.
     """
     servers_out: dict[str, Any] = {}
     unavailable: list[dict[str, str]] = []
@@ -211,7 +216,7 @@ async def build_external_mcp_entries(
         unavailable.extend(
             {"slug": slug, "reason": "not allowed or disabled"} for slug in requested_slugs if slug not in allowed_slugs
         )
-        owned = await _owned_servers(session, user_id=user_id, exclude=set(requested_slugs))
+        owned = await _owned_servers(session, user_id=user_id, exclude=set(requested_slugs)) if include_owned else []
         owned_ids = {s.mcp_server_id for s in owned}
 
         for srv in [*servers, *owned]:

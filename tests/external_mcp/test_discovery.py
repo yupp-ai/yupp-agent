@@ -139,14 +139,13 @@ async def test_register_without_endpoint_asks_for_manual_client() -> None:
     [
         ("mcp.notion.com/mcp", "https://mcp.notion.com/mcp"),
         ("https://mcp.linear.app/sse#x", "https://mcp.linear.app/sse"),
-        ("http://localhost:8000/mcp", "http://localhost:8000/mcp"),
     ],
 )
 def test_normalize_url(raw: str, expected: str) -> None:
     assert discovery.normalize_url(raw) == expected
 
 
-@pytest.mark.parametrize("raw", ["", "ftp://x.com/mcp", "http://example.com/mcp"])
+@pytest.mark.parametrize("raw", ["", "ftp://x.com/mcp", "http://example.com/mcp", "http://localhost:8000/mcp"])
 def test_normalize_url_rejects(raw: str) -> None:
     with pytest.raises(discovery.DiscoveryError):
         discovery.normalize_url(raw)
@@ -247,3 +246,14 @@ def test_state_carries_popup_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(oauth_client.settings, "MCP_OAUTH_JWT_SIGNING_KEY", "k" * 32, raising=False)
     claims = oauth_client.verify_state(oauth_client.sign_state("u", "notion", popup=True))
     assert claims["pop"] is True
+
+
+async def test_discover_rejects_plain_http_endpoints() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == f"{AS}/.well-known/oauth-authorization-server":
+            return _json({"authorization_endpoint": "http://169.254.169.254/a", "token_endpoint": f"{AS}/token"})
+        return _modern_server(request)
+
+    async with _client(handler) as c:
+        with pytest.raises(discovery.DiscoveryError, match="authorize endpoint"):
+            await discovery.discover(MCP, client=c)
