@@ -1,6 +1,7 @@
 """Tests for handle_thread_message (thread replies without an @mention)."""
 
 from __future__ import annotations
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
@@ -150,7 +151,7 @@ BOT_USER_ID = "U0BOTUSER"
 
 
 @pytest.fixture
-def bot_identity():
+def bot_identity() -> Iterator[AsyncMock]:
     from ypl.slack_agent_gateway import events
 
     events._bot_identity_cache.clear()
@@ -165,7 +166,7 @@ def bot_identity():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("enabled", [True, False])
-async def test_top_level_bot_id_mention_is_forwarded(bot_identity, enabled: bool) -> None:
+async def test_top_level_bot_id_mention_is_forwarded(bot_identity: AsyncMock, enabled: bool) -> None:
     event = _event(thread_ts=None, text=f"<@{BOT_ID}> remind <@U0TIAN> about the schedule")
     with (
         patch("ypl.slack_agent_gateway.events.get_session", new_callable=AsyncMock) as gs,
@@ -183,7 +184,7 @@ async def test_top_level_bot_id_mention_is_forwarded(bot_identity, enabled: bool
 
 
 @pytest.mark.asyncio
-async def test_bot_id_and_user_id_mention_not_forwarded_twice(bot_identity) -> None:
+async def test_bot_id_and_user_id_mention_not_forwarded_twice(bot_identity: AsyncMock) -> None:
     # Slack already sent app_mention for the <@U...> form.
     event = _event(thread_ts=None, text=f"<@{BOT_USER_ID}> <@{BOT_ID}> hi")
     with patch("ypl.slack_agent_gateway.events.handle_app_mention", new_callable=AsyncMock) as ham:
@@ -194,7 +195,7 @@ async def test_bot_id_and_user_id_mention_not_forwarded_twice(bot_identity) -> N
 
 
 @pytest.mark.asyncio
-async def test_other_bots_id_mention_is_ignored(bot_identity) -> None:
+async def test_other_bots_id_mention_is_ignored(bot_identity: AsyncMock) -> None:
     event = _event(thread_ts=None, text="<@B0OTHER> hi")
     with patch("ypl.slack_agent_gateway.events.handle_app_mention", new_callable=AsyncMock) as ham:
         result = await handle_thread_message(event, _config(enabled=False))
@@ -204,7 +205,7 @@ async def test_other_bots_id_mention_is_ignored(bot_identity) -> None:
 
 
 @pytest.mark.asyncio
-async def test_bot_id_mention_from_a_bot_is_ignored(bot_identity) -> None:
+async def test_bot_id_mention_from_a_bot_is_ignored(bot_identity: AsyncMock) -> None:
     event = _event(thread_ts=None, text=f"<@{BOT_ID}> hi", bot_id="B0SOMEBOT")
     with patch("ypl.slack_agent_gateway.events.handle_app_mention", new_callable=AsyncMock) as ham:
         result = await handle_thread_message(event, _config())
