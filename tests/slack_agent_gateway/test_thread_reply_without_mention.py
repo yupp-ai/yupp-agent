@@ -141,3 +141,87 @@ async def test_event_callback_routes_message_events() -> None:
 
     assert response.status_code == 200
     htm.assert_awaited_once()
+
+
+# --- @mention written with the app's bot id (<@B...>) -----------------------
+
+BOT_ID = "B0BOT"
+BOT_USER_ID = "U0BOTUSER"
+
+
+@pytest.fixture
+def bot_identity():
+    from ypl.slack_agent_gateway import events
+
+    events._bot_identity_cache.clear()
+    with patch(
+        "ypl.slack_agent_gateway.events._get_bot_identity",
+        new_callable=AsyncMock,
+        return_value=(BOT_ID, BOT_USER_ID),
+    ) as gbi:
+        yield gbi
+    events._bot_identity_cache.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_top_level_bot_id_mention_is_forwarded(bot_identity, enabled: bool) -> None:
+    event = _event(thread_ts=None, text=f"<@{BOT_ID}> remind <@U0TIAN> about the schedule")
+    with (
+        patch("ypl.slack_agent_gateway.events.get_session", new_callable=AsyncMock) as gs,
+        patch(
+            "ypl.slack_agent_gateway.events.handle_app_mention",
+            new_callable=AsyncMock,
+            return_value={"status": "session_created"},
+        ) as ham,
+    ):
+        result = await handle_thread_message(event, _config(enabled=enabled))
+
+    assert result == {"status": "session_created"}
+    ham.assert_awaited_once()
+    gs.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_bot_id_and_user_id_mention_not_forwarded_twice(bot_identity) -> None:
+    # Slack already sent app_mention for the <@U...> form.
+    event = _event(thread_ts=None, text=f"<@{BOT_USER_ID}> <@{BOT_ID}> hi")
+    with patch("ypl.slack_agent_gateway.events.handle_app_mention", new_callable=AsyncMock) as ham:
+        result = await handle_thread_message(event, _config(enabled=False))
+
+    assert result["status"] == "skipped"
+    ham.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_other_bots_id_mention_is_ignored(bot_identity) -> None:
+    event = _event(thread_ts=None, text="<@B0OTHER> hi")
+    with patch("ypl.slack_agent_gateway.events.handle_app_mention", new_callable=AsyncMock) as ham:
+        result = await handle_thread_message(event, _config(enabled=False))
+
+    assert result["status"] == "skipped"
+    ham.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_bot_id_mention_from_a_bot_is_ignored(bot_identity) -> None:
+    event = _event(thread_ts=None, text=f"<@{BOT_ID}> hi", bot_id="B0SOMEBOT")
+    with patch("ypl.slack_agent_gateway.events.handle_app_mention", new_callable=AsyncMock) as ham:
+        result = await handle_thread_message(event, _config())
+
+    assert result == {"status": "skipped", "reason": "bot message"}
+    ham.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_get_bot_identity_caches_auth_test() -> None:
+    from ypl.slack_agent_gateway import events
+
+    events._bot_identity_cache.clear()
+    client = AsyncMock()
+    client.auth_test.return_value = {"ok": True, "bot_id": BOT_ID, "user_id": BOT_USER_ID}
+    with patch("ypl.slack_agent_gateway.events.build_slack_client", return_value=client):
+        assert await events._get_bot_identity(_config()) == (BOT_ID, BOT_USER_ID)
+        assert await events._get_bot_identity(_config()) == (BOT_ID, BOT_USER_ID)
+    client.auth_test.assert_awaited_once()
+    events._bot_identity_cache.clear()

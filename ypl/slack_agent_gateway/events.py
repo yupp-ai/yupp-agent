@@ -662,6 +662,48 @@ async def handle_app_mention(
 # Any user / bot mention token, e.g. ``<@U123ABC>`` or ``<@W123|name>``.
 _USER_MENTION_RE = re.compile(r"<@[UW][A-Z0-9]+(?:\|[^>]*)?>")
 
+# A mention written with the app's bot id (``<@B123ABC>``) instead of its bot
+# user id. Some Slack clients produce this for an ordinary @mention, and Slack
+# sends no ``app_mention`` event for it, so it only reaches us as ``message``.
+_BOT_ID_MENTION_RE = re.compile(r"<@(B[A-Z0-9]+)(?:\|[^>]*)?>")
+
+# app_id -> (bot_id, bot_user_id), from auth.test. Stable for an app's lifetime.
+_bot_identity_cache: dict[str, tuple[str, str]] = {}
+
+
+async def _get_bot_identity(app_config: AgentAppConfig) -> tuple[str, str] | None:
+    """Return this app's ``(bot_id, bot_user_id)``, cached per app; None if auth.test fails."""
+    cached = _bot_identity_cache.get(app_config.app_id)
+    if cached:
+        return cached
+    try:
+        client = build_slack_client(app_config.app_id, app_config.bot_token)
+        resp = await client.auth_test()
+    except SlackApiError as e:
+        logger.warning("auth.test failed", agent_name=app_config.agent_name, error=str(e))
+        return None
+    bot_id, bot_user_id = resp.get("bot_id"), resp.get("user_id")
+    if not bot_id or not bot_user_id:
+        return None
+    _bot_identity_cache[app_config.app_id] = (bot_id, bot_user_id)
+    return bot_id, bot_user_id
+
+
+async def _is_bot_id_mention_of_this_app(text: str, app_config: AgentAppConfig) -> bool:
+    """True if ``text`` mentions this app by bot id and NOT by bot user id.
+
+    A message that also carries ``<@{bot_user_id}>`` already produced an
+    ``app_mention`` event, so routing it here too would answer twice.
+    """
+    bot_ids = set(_BOT_ID_MENTION_RE.findall(text))
+    if not bot_ids:
+        return False
+    identity = await _get_bot_identity(app_config)
+    if identity is None:
+        return False
+    bot_id, bot_user_id = identity
+    return bot_id in bot_ids and f"<@{bot_user_id}" not in text
+
 
 async def handle_thread_message(
     event: dict[str, Any],
@@ -673,6 +715,9 @@ async def handle_thread_message(
     and already has an active SAG session for the thread. All other messages
     are ignored, so bots that don't opt in behave exactly as before.
 
+    Also forwards a message that @mentions this bot by its bot id
+    (``<@B...>``), top-level or not, since Slack sends no ``app_mention`` for it.
+
     Skipped (never forwarded):
     - edits, deletes, joins and other subtyped messages (``file_share`` is kept)
     - messages from bots, including this one, to avoid reply loops
@@ -681,14 +726,25 @@ async def handle_thread_message(
       separately as ``app_mention`` and is handled there; a mention of someone
       else means the message is addressed to them.
     """
-    if not app_config.reply_in_thread_without_mention:
-        return {"status": "skipped", "reason": "reply_in_thread_without_mention disabled"}
-
     subtype = event.get("subtype")
     if subtype and subtype != "file_share":
         return {"status": "skipped", "reason": f"ignored subtype {subtype}"}
     if event.get("bot_id") or event.get("bot_profile"):
         return {"status": "skipped", "reason": "bot message"}
+
+    # An @mention of this bot written with its bot id: treat it as a real mention,
+    # top-level or in a thread, whatever reply_in_thread_without_mention says.
+    if event.get("channel") and event.get("user") and event.get("ts"):
+        if await _is_bot_id_mention_of_this_app(event.get("text", ""), app_config):
+            logger.info(
+                "Handling bot-id mention as app_mention",
+                agent_name=app_config.agent_name,
+                channel_id=event.get("channel"),
+            )
+            return await handle_app_mention(event, app_config)
+
+    if not app_config.reply_in_thread_without_mention:
+        return {"status": "skipped", "reason": "reply_in_thread_without_mention disabled"}
 
     channel_id = event.get("channel", "")
     user_id = event.get("user", "")
